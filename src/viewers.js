@@ -152,13 +152,17 @@ export async function viewPdf(stage, data, toolbar) {
     el.style.minHeight = '';
   }
 
+  let closed = false;
   const io = new IntersectionObserver((entries) => {
-    entries.forEach((e) => e.isIntersecting && render(e.target));
+    // 닫는 순간 그리던 쪽은 실패하므로 그때 난 오류는 무시
+    entries.forEach((e) => e.isIntersecting && render(e.target).catch((err) => { if (!closed) console.error(err); }));
   }, { root: stage, rootMargin: '600px 0px' });
   sizeAll();
 
-  return addZoom(stage, toolbar, (z) => { zoom = z; sizeAll(); },
+  const stopZoom = addZoom(stage, toolbar, (z) => { zoom = z; sizeAll(); },
     [h('span', { class: 'sep' }), h('span', { style: 'color:var(--ink-2);padding:0 6px' }, `${doc.numPages}쪽`)]);
+  // 닫을 때: 확대 처리·쪽 감시를 떼고 PDF 문서도 풀어 줌 (다른 문서를 열어도 뒤에 남지 않게)
+  return () => { closed = true; stopZoom(); io.disconnect(); doc.destroy?.().catch?.(() => {}); };
 }
 
 // ---------- DOCX (원본 서식 보기) ----------

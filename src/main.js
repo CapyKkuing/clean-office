@@ -11,12 +11,14 @@ import { KNOWN_EXT, sniffExt } from './sniff.js';
 import { getLink, getPcFile, savePc, renderPcBrowser, renderPcPanel } from './pc-link.js';
 import { imageSourceFor, saveAsImages } from './image-export.js';
 import { createBackExit } from './image-plan.js';
+import { createIntentGate } from './open-order.js';
 
 const $ = (id) => document.getElementById(id);
 const home = $('home');
 const workspace = $('workspace');
-const stage = $('stage');
-const toolbar = $('toolbar');
+// stage·toolbar 는 문서를 열 때마다 새 판으로 바꿈 (freshSurface). 그래서 const 가 아님
+let stage = $('stage');
+let toolbar = $('toolbar');
 const actions = $('topActions');
 const titleEl = $('docTitle');
 
@@ -24,13 +26,42 @@ const titleEl = $('docTitle');
 // src(파일이 어디서 왔는지): { name, saf:{uri,writable} | handle | pc:{path,mtime} }
 let current = null;
 
+// ---------- 여는 순서 (A를 그리는 도중 B를 열어도 B만 남게) ----------
+// 열기 요청마다 번호를 하나씩 올림. 기다림(await)이 끝난 뒤 자기 번호가 최신이 아니면 결과를 버림.
+let openSeq = 0;
+const newOpen = () => ++openSeq;
+const isLatest = (seq) => seq === openSeq;
+// '여는 중…' 표시는 켠 요청만 끔 (늦게 끝난 옛 요청이 새 문서의 표시를 꺼 버리지 않게)
+let loadingSeq = 0;
+function startLoading(seq, text) { loadingSeq = seq; busy(true, text); }
+function endLoading(seq) { if (seq && loadingSeq === seq) { loadingSeq = 0; busy(false); } }
+
+// 화면 판(stage·toolbar)을 빈 새것으로 갈아 끼움. 아직 그리던 옛 문서는 떼어 낸 옛 판에 그리므로 새 화면에 섞이지 않음
+function freshSurface() {
+  const s = stage.cloneNode(false);
+  stage.replaceWith(s);
+  stage = s;
+  const t = toolbar.cloneNode(false);
+  toolbar.replaceWith(t);
+  toolbar = t;
+}
+
+// 지금 문서 정리 (한 번만. 한글 엔진 문서를 두 번 풀면 안 되므로)
+function closeCurrent() {
+  const c = current;
+  if (!c || c.closed) return;
+  c.closed = true;
+  c.cleanup?.();
+  c.editor?.destroy?.();
+}
+
 // ---------- 화면 전환 ----------
 function showHome() {
-  current?.cleanup?.();
-  current?.editor?.destroy?.();
+  newOpen(); // 여는 중이던 문서는 버림
+  endLoading(loadingSeq);
+  closeCurrent();
   current = null;
-  stage.replaceChildren();
-  toolbar.replaceChildren();
+  freshSurface();
   toolbar.hidden = true;
   actions.replaceChildren();
   workspace.hidden = true;
@@ -42,9 +73,9 @@ function showHome() {
   renderRecent();
 }
 
-function showWorkspace(name) {
-  stage.replaceChildren();
-  toolbar.replaceChildren();
+// seq: 이 화면을 여는 요청 번호. 안 주면 새 요청으로 침 (여는 중이던 다른 문서는 버려짐)
+function showWorkspace(name, seq = newOpen()) {
+  freshSurface();
   toolbar.hidden = true;
   actions.replaceChildren();
   home.hidden = true;
@@ -55,6 +86,7 @@ function showWorkspace(name) {
   titleEl.textContent = name;
   document.title = `${name} - 클린오피스`;
   if (history.state?.doc !== true) history.pushState({ doc: true }, '');
+  return seq;
 }
 
 const isDirty = () => !!(current?.editor?.dirty || current?.carryDirty);
@@ -164,53 +196,65 @@ function rememberable(src) {
 }
 
 // ---------- 열기 ----------
-async function openFile(name, data, { remember = true, src = {} } = {}) {
+// seq: 열기 요청 번호 (최근 문서·파일 고르기처럼 앞에서 기다린 경로가 넘김). 없으면 지금 새로 받음
+async function openFile(name, data, { remember = true, src = {}, seq = newOpen() } = {}) {
+  if (!isLatest(seq)) return;
   // 'fileDown.do'처럼 확장자로 알 수 없으면 내용을 보고 이름에 맞는 확장자를 붙임
   if (!KNOWN_EXT.includes(extOf(name))) {
     const guessed = await sniffExt(data);
+    if (!isLatest(seq)) return;
     if (guessed) {
       name = `${extOf(name) ? baseName(name) : name}.${guessed}`;
       if (src.name) src.name = name;
     }
   }
   const ext = extOf(name);
-  showWorkspace(name);
-  current = { name, data, src };
-  busy(true);
+  closeCurrent(); // 앞 문서의 손가락 확대·감시 등을 먼저 정리
+  showWorkspace(name, seq);
+  // 이 요청이 그리는 판. 기다리는 사이 다른 문서가 열려도 이 판에만 그림
+  const st = stage;
+  const tb = toolbar;
+  const mine = { name, data, src };
+  current = mine;
+  startLoading(seq);
+  // 보기 부품이 돌려준 정리 함수: 그 사이 다른 문서가 열렸으면 바로 정리하고 false
+  const keep = (cleanup) => {
+    if (isLatest(seq)) { mine.cleanup = cleanup; return true; }
+    cleanup?.();
+    return false;
+  };
   try {
     // 보기 부품이 원본 버퍼를 넘겨받아 비울 수 있어 복사본을 저장
     if (remember) saveRecent(name, data.slice(0), rememberable(src)).catch(() => {});
     if (ext === 'pdf') {
-      current.cleanup = await viewPdf(stage, data, toolbar);
-      viewerActions(name, data, { src });
+      if (keep(await viewPdf(st, data, tb))) viewerActions(name, data, { src });
     } else if (ext === 'docx') {
-      current.cleanup = await viewDocx(stage, data, toolbar);
-      viewerActions(name, data, { src, edit: () => editDocx(name, data, src) });
+      if (keep(await viewDocx(st, data, tb))) viewerActions(name, data, { src, edit: () => editDocx(name, data, src) });
     } else if (['xlsx', 'xlsm', 'xls', 'csv', 'ods'].includes(ext)) {
       openSheet(name, data, src);
     } else if (ext === 'pptx') {
-      current.cleanup = await viewPptx(stage, data, toolbar);
-      viewerActions(name, data, { src, edit: () => editWith('pptx', name, data, src) });
+      if (keep(await viewPptx(st, data, tb))) viewerActions(name, data, { src, edit: () => editWith('pptx', name, data, src) });
     } else if (ext === 'hwp' || ext === 'hwpx') {
-      current.cleanup = await viewHwp(stage, data, toolbar);
-      viewerActions(name, data, { src, edit: () => editWith(ext, name, data, src) });
+      if (keep(await viewHwp(st, data, tb))) viewerActions(name, data, { src, edit: () => editWith(ext, name, data, src) });
     } else if (['txt', 'md', 'log', 'json'].includes(ext)) {
-      viewText(stage, data);
+      viewText(st, data);
       viewerActions(name, data, { src, edit: () => editText(name, data, src) });
     } else if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) {
-      viewImage(stage, data, name);
+      viewImage(st, data, name);
       viewerActions(name, data, { src });
     } else if (['doc', 'ppt'].includes(ext)) {
-      await viewLegacy(name, data, ext);
+      await viewLegacy(name, data, ext, { seq, st, tb, keep });
     } else {
-      viewNotice(stage, `<b>.${esc(ext.slice(0, 20)) || '알 수 없는'} 파일은 지원하지 않습니다.</b><br>PDF, DOC, DOCX, XLSX, XLS, CSV, PPT, PPTX, HWP, HWPX, TXT, 이미지 파일을 열 수 있습니다.`);
+      viewNotice(st, `<b>.${esc(ext.slice(0, 20)) || '알 수 없는'} 파일은 지원하지 않습니다.</b><br>PDF, DOC, DOCX, XLSX, XLS, CSV, PPT, PPTX, HWP, HWPX, TXT, 이미지 파일을 열 수 있습니다.`);
     }
   } catch (e) {
     console.error(e);
-    stage.replaceChildren();
-    viewNotice(stage, `<b>파일을 여는 중 문제가 생겼습니다.</b><br>파일이 손상됐거나 암호가 걸려 있을 수 있습니다.<br><small style="color:var(--ink-2)">${esc(String(e.message || e).slice(0, 200))}</small>`);
+    if (isLatest(seq)) {
+      st.replaceChildren();
+      viewNotice(st, `<b>파일을 여는 중 문제가 생겼습니다.</b><br>파일이 손상됐거나 암호가 걸려 있을 수 있습니다.<br><small style="color:var(--ink-2)">${esc(String(e.message || e).slice(0, 200))}</small>`);
+    }
   } finally {
-    busy(false);
+    endLoading(seq);
   }
 }
 
@@ -235,13 +279,15 @@ function viewerActions(name, data, { edit, src } = {}) {
 // ---------- 문서 편집 ----------
 async function editDocx(name, data, src) {
   if (!confirm('편집 화면으로 바꿉니다.\n글·표·그림·기본 서식은 유지되지만, 복잡한 레이아웃(머리말, 다단 등)은 단순해질 수 있습니다.\n저장 전까지 원본 파일은 바뀌지 않습니다.')) return;
-  busy(true, '편집 준비 중…');
+  const seq = newOpen();
+  startLoading(seq, '편집 준비 중…');
   try {
     const mammoth = await import('mammoth');
     const { value } = await mammoth.convertToHtml({ arrayBuffer: data.slice(0) });
-    openDocEditor(name, await sanitizeHtml(value || '<p><br></p>'), src);
+    const html = await sanitizeHtml(value || '<p><br></p>');
+    if (isLatest(seq)) openEditor('doc', name, { html }, src, { seq });
   } finally {
-    busy(false);
+    endLoading(seq);
   }
 }
 
@@ -268,32 +314,40 @@ function setDetailPref(kind, on) {
 }
 
 async function openEditor(kind, name, payload, src = {}, opts = {}) {
+  const seq = opts.seq ?? newOpen();
+  if (!isLatest(seq)) return;
   const detail = opts.detail ?? detailPref(kind);
   const label = { doc: '워드', pptx: '파워포인트', hwp: '한글' }[kind];
-  current?.cleanup?.();
-  showWorkspace(name);
-  busy(true, `${label} 편집 준비 중…`);
+  // 앞 문서는 정리하되 current 는 편집기가 준비될 때까지 그대로 둠 (뒤로가기·저장 안 한 변경 확인이 예전처럼 동작하게)
+  closeCurrent();
+  showWorkspace(name, seq);
+  const st = stage;
+  const tb = toolbar;
+  startLoading(seq, `${label} 편집 준비 중…`);
   let editor;
   try {
     if (kind === 'doc') {
-      editor = createDocEditor(stage, toolbar, payload.html, { detail });
+      editor = createDocEditor(st, tb, payload.html, { detail });
       neutralizeLinks(editor.page);
     } else if (kind === 'pptx') {
       editor = detail
-        ? await (await import('./pptx-studio.js')).createPptxStudio(stage, toolbar, payload.data.slice(0))
-        : await (await import('./pptx-editor.js')).createPptxEditor(stage, toolbar, payload.data.slice(0));
+        ? await (await import('./pptx-studio.js')).createPptxStudio(st, tb, payload.data.slice(0))
+        : await (await import('./pptx-editor.js')).createPptxEditor(st, tb, payload.data.slice(0));
     } else {
       editor = detail
-        ? await (await import('./hwp-editor.js')).createHwpEditor(stage, payload.data.slice(0), name)
-        : await (await import('./hwp-simple.js')).createHwpSimpleEditor(stage, toolbar, payload.data.slice(0), name);
+        ? await (await import('./hwp-editor.js')).createHwpEditor(st, payload.data.slice(0), name)
+        : await (await import('./hwp-simple.js')).createHwpSimpleEditor(st, tb, payload.data.slice(0), name);
     }
   } catch (e) {
-    busy(false);
-    stage.replaceChildren();
-    viewNotice(stage, `<b>${label} 편집 화면을 열지 못했습니다.</b><br><small style="color:var(--ink-2)">${esc(String(e.message || e).slice(0, 200))}</small>`);
+    endLoading(seq);
+    if (!isLatest(seq)) return;
+    st.replaceChildren();
+    viewNotice(st, `<b>${label} 편집 화면을 열지 못했습니다.</b><br><small style="color:var(--ink-2)">${esc(String(e.message || e).slice(0, 200))}</small>`);
     return;
   }
-  busy(false);
+  endLoading(seq);
+  // 준비하는 사이 다른 문서를 열었으면 이 편집기는 버림
+  if (!isLatest(seq)) { editor.destroy?.(); return; }
   current = { name, editor, src, kind, carryDirty: !!opts.dirty, cleanup: () => editor.destroy?.() };
   const base = baseName(name);
   const ext = kind === 'doc' ? 'docx' : extOf(name);
@@ -310,15 +364,17 @@ async function openEditor(kind, name, payload, src = {}, opts = {}) {
 
   // 간단 ↔ 상세 전환: 지금까지 고친 내용을 그대로 들고 넘어감
   const toggle = btn(detail ? '간단 편집' : '상세 편집', async () => {
-    busy(true, '편집 화면 바꾸는 중…');
+    const seq2 = newOpen();
+    startLoading(seq2, '편집 화면 바꾸는 중…');
     let next;
     try {
       next = kind === 'doc' ? { html: editor.page.innerHTML } : { data: await (await make()).arrayBuffer() };
-    } catch (e) { busy(false); return toast(`바꾸지 못했습니다: ${e.message}`, 5000); }
-    busy(false);
+    } catch (e) { endLoading(seq2); return toast(`바꾸지 못했습니다: ${e.message}`, 5000); }
+    endLoading(seq2);
+    if (!isLatest(seq2)) return; // 바꾸는 사이 다른 문서를 열었음
     const wasDirty = editor.dirty || current.carryDirty;
     setDetailPref(kind, !detail);
-    openEditor(kind, name, next, src, { detail: !detail, dirty: wasDirty });
+    openEditor(kind, name, next, src, { detail: !detail, dirty: wasDirty, seq: seq2 });
   }, { title: detail ? '자주 쓰는 도구만 보기' : '모든 편집 도구 보기' });
   toggle.classList.add('mode-toggle');
 
@@ -341,18 +397,19 @@ async function openEditor(kind, name, payload, src = {}, opts = {}) {
 }
 
 // ---------- 옛 DOC·PPT: 글자 보기 + 새 형식으로 바꾸기 ----------
-async function viewLegacy(name, data, ext) {
+// seq·st·tb·keep: openFile 이 넘겨준 이 요청의 번호·판·정리 함수 보관기
+async function viewLegacy(name, data, ext, { seq, st, tb, keep }) {
   const legacy = await import('./legacy.js');
   const res = ext === 'doc' ? await legacy.extractDoc(data) : await legacy.extractPpt(data);
+  if (!isLatest(seq)) return;
   const base = baseName(name);
   if (res.isDocx) { // 이름만 .doc 이고 속은 DOCX
-    stage.replaceChildren();
-    current.cleanup = await viewDocx(stage, data, toolbar);
-    viewerActions(name, data, { src: current.src, edit: () => editDocx(`${base}.docx`, data, {}) });
+    st.replaceChildren();
+    if (keep(await viewDocx(st, data, tb))) viewerActions(name, data, { src: current.src, edit: () => editDocx(`${base}.docx`, data, {}) });
     return;
   }
   const empty = ext === 'doc' ? !res.paragraphs.some((p) => p.trim()) : !res.slides.length;
-  stage.append(h('div', { class: 'legacy-banner' },
+  st.append(h('div', { class: 'legacy-banner' },
     h('b', {}, res.note ? `${res.note} — 글자만 보여 드립니다` : `예전 형식(.${ext}) 문서라 글자만 보여 드립니다`),
     h('span', {}, ext === 'doc'
       ? '서식·그림은 빠집니다. "워드로 바꾸기"를 누르면 DOCX로 편집·저장할 수 있어요.'
@@ -362,20 +419,21 @@ async function viewLegacy(name, data, ext) {
   else if (ext === 'doc') body.textContent = res.paragraphs.join('\n');
   else body.append(...res.slides.map((s, i) => h('div', { class: 'legacy-slide' },
     h('b', {}, `${i + 1}. ${s.title || '(제목 없음)'}`), ...s.body.map((t) => h('div', {}, `• ${t}`)))));
-  stage.append(body);
+  st.append(body);
   if (empty) return;
   if (ext === 'doc') {
     actions.append(btn('워드로 바꾸기', () => openDocEditor(`${base}.docx`, legacy.docToEditorHtml(res.paragraphs), {}), { primary: true, icon: '✎' }));
   } else {
     actions.append(btn('PPTX로 바꾸기', async () => {
-      busy(true, 'PPTX로 바꾸는 중…');
+      const seq2 = newOpen();
+      startLoading(seq2, 'PPTX로 바꾸는 중…');
       try {
-        const blob = await legacy.pptToPptxBlob(res.slides);
-        busy(false);
-        openFile(`${base}.pptx`, await blob.arrayBuffer(), { src: {} });
+        const buf = await (await legacy.pptToPptxBlob(res.slides)).arrayBuffer();
+        endLoading(seq2);
+        openFile(`${base}.pptx`, buf, { src: {}, seq: seq2 });
       } catch (e) {
-        busy(false);
-        toast(`바꾸지 못했습니다: ${e.message}`, 5000);
+        endLoading(seq2);
+        if (isLatest(seq2)) toast(`바꾸지 못했습니다: ${e.message}`, 5000);
       }
     }, { primary: true, icon: '⇄' }));
   }
@@ -439,32 +497,34 @@ async function openRecent(id) {
   const rec = await getRecent(id);
   if (!rec) return;
   const src = rec.src ? { ...rec.src } : {};
-  busy(true, '최신 내용 확인 중…');
+  const seq = newOpen();
+  startLoading(seq, '최신 내용 확인 중…');
   try {
     if (src.pc) {
       const link = getLink();
       if (link) {
         const got = await getPcFile(link, src.pc.path);
         src.pc = { path: src.pc.path, mtime: got.mtime };
-        busy(false);
-        return openFile(rec.name, got.data, { src });
+        endLoading(seq);
+        return openFile(rec.name, got.data, { src, seq });
       }
     } else if (src.saf || src.handle) {
       const got = await reread(src);
-      if (got) { busy(false); return openFile(got.name, got.data, { src }); }
+      if (got) { endLoading(seq); return openFile(got.name, got.data, { src, seq }); }
     }
   } catch { /* 아래에서 사본으로 */ }
-  busy(false);
+  endLoading(seq);
+  if (!isLatest(seq)) return; // 확인하는 사이 다른 문서를 열었음
   if (src.pc || src.saf || src.handle) toast('원래 위치에 연결할 수 없어 이 기기에 남은 사본을 엽니다. 저장할 때 위치를 다시 고르게 됩니다.', 4500);
-  openFile(rec.name, rec.data, { src: {} });
+  openFile(rec.name, rec.data, { src: {}, seq });
 }
 
-async function openPicked(file, src = {}) {
+async function openPicked(file, src = {}, seq = newOpen()) {
   if (!file) return;
-  busy(true);
+  startLoading(seq);
   const data = await file.arrayBuffer();
-  busy(false);
-  openFile(file.name, data, { src });
+  endLoading(seq);
+  openFile(file.name, data, { src, seq });
 }
 
 async function onOpenClick() {
@@ -491,27 +551,29 @@ $('newSheet').addEventListener('click', () => { showWorkspace('새 시트.xlsx')
 
 // 새 슬라이드: 앱에 들어 있는 빈 서식(16:9, 제목 + 내용)을 열어 바로 글자 편집
 $('newSlides').addEventListener('click', async () => {
-  busy(true, '새 슬라이드 준비 중…');
+  const seq = newOpen();
+  startLoading(seq, '새 슬라이드 준비 중…');
   try {
     const data = await (await fetch(new URL('templates/blank.pptx', location.href))).arrayBuffer();
-    busy(false);
-    editWith('pptx', '새 프레젠테이션.pptx', data, {});
+    endLoading(seq);
+    openEditor('pptx', '새 프레젠테이션.pptx', { data }, {}, { seq });
   } catch (e) {
-    busy(false);
-    toast(`만들지 못했습니다: ${e.message}`, 5000);
+    endLoading(seq);
+    if (isLatest(seq)) toast(`만들지 못했습니다: ${e.message}`, 5000);
   }
 });
 
 // 새 한글 문서: 한글 엔진으로 빈 문서를 만들어 편집기로 바로 엶
 $('newHwp').addEventListener('click', async () => {
-  busy(true, '새 한글 문서 준비 중…');
+  const seq = newOpen();
+  startLoading(seq, '새 한글 문서 준비 중…');
   try {
     const data = await createBlankHwp();
-    busy(false);
-    editWith('hwp', '새 한글 문서.hwp', data, {});
+    endLoading(seq);
+    openEditor('hwp', '새 한글 문서.hwp', { data }, {}, { seq });
   } catch (e) {
-    busy(false);
-    toast(`만들지 못했습니다: ${e.message}`, 5000);
+    endLoading(seq);
+    if (isLatest(seq)) toast(`만들지 못했습니다: ${e.message}`, 5000);
   }
 });
 
@@ -552,19 +614,24 @@ window.addEventListener('drop', async (e) => {
   const item = e.dataTransfer?.items?.[0];
   const file = e.dataTransfer?.files?.[0];
   if (!file || (isDirty() && !confirm('저장하지 않은 변경 내용이 있습니다. 새 파일을 열까요?'))) return;
+  const seq = newOpen();
   // 크롬·엣지는 끌어다 놓은 파일도 같은 파일에 다시 저장 가능
   let src = {};
   try {
     const handle = await item?.getAsFileSystemHandle?.();
     if (handle?.kind === 'file') src = { name: handle.name, handle };
   } catch { /* 지원 안 함 */ }
-  openPicked(file, src);
+  openPicked(file, src, seq);
 });
 
 // 다른 앱에서 "클린오피스로 열기" (안드로이드)
 // 앱이 켜지는 순간에는 같은 파일이 두 경로로 올 수 있어 한 번만 엶
+// 앱이 뒤에서 꺼졌다 다시 켜지면 예전 파일(A)과 새 파일(B)이 함께, 순서 없이 도착할 수 있음.
+// 안드로이드가 붙여 주는 순번(seq)으로 더 오래된 것은 버림 (실행 파일 확인은 seq 0 = 가장 오래됨)
 let lastIntent = { uri: '', at: 0 };
+const newerIntent = createIntentGate();
 function openFromIntent(r) {
+  if (!newerIntent(r?.seq)) return;
   if (r?.error) return toast(`파일을 열지 못했습니다: ${r.error}`, 5000);
   if (!r?.data) return;
   if (r.uri === lastIntent.uri && Date.now() - lastIntent.at < 5000) return;

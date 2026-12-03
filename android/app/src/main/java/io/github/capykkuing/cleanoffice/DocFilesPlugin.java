@@ -28,6 +28,8 @@ public class DocFilesPlugin extends Plugin {
 
     private static final long MAX_BYTES = 60L * 1024 * 1024;
     private boolean launchHandled = false;
+    // 다른 앱에서 넘겨받은 파일의 순번 (실행 파일 확인 getLaunchFile 은 0 = 가장 오래됨)
+    private int intentSeq = 0;
     // 이번 실행에서 사용자가 직접 고르거나 다른 앱이 넘겨준 파일 주소만 기억. read/write 는 이 목록이나 영구 권한이 있는 주소만 받는다.
     private final java.util.Set<String> sessionUris = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
@@ -46,14 +48,19 @@ public class DocFilesPlugin extends Plugin {
         if (!isViewIntent(intent)) return;
         final Uri uri = intentUri(intent);
         sessionUris.add(uri.toString());
+        // 받은 순서대로 번호. 읽기는 스레드마다 끝나는 순서가 달라서, 화면 쪽이 번호로 더 오래된 파일을 버림
+        final int seq = ++intentSeq;
         // 파일 읽기는 화면 스레드 밖에서 (느린 클라우드 앱이 화면을 멈추지 않게)
         new Thread(() -> {
             try {
                 // 앱이 막 켜지는 중이면 화면 쪽이 아직 듣고 있지 않을 수 있어 보관해 둠
-                notifyListeners("fileOpened", describe(uri, false, true), true);
+                JSObject o = describe(uri, false, true);
+                o.put("seq", seq);
+                notifyListeners("fileOpened", o, true);
             } catch (Exception e) {
                 JSObject err = new JSObject();
                 err.put("error", e.getMessage());
+                err.put("seq", seq);
                 notifyListeners("fileOpened", err, true);
             }
         }).start();
@@ -86,7 +93,9 @@ public class DocFilesPlugin extends Plugin {
         try {
             Uri uri = intentUri(intent);
             sessionUris.add(uri.toString());
-            call.resolve(describe(uri, false, true));
+            JSObject o = describe(uri, false, true);
+            o.put("seq", 0);
+            call.resolve(o);
         } catch (Exception e) {
             call.reject(e.getMessage());
         }
