@@ -25,5 +25,5 @@ token*.json
 
 # 로컬 도구 설정
 .claude/
-release/
+/release/
 public/hwp-studio/

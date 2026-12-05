@@ -99,9 +99,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- 앱 안 업데이트: 설치 결과를 받는 곳 (다른 앱은 보낼 수 없음) -->
+        <receiver
+            android:name=".UpdateStatusReceiver"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 앱 안 업데이트: 깃허브에서 받은 새 버전 설치 (사용자가 설정에서 허용해야 동작) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 안드로이드 12+: 자기 자신을 업데이트할 때 확인 창 생략을 요청 (조건이 안 맞으면 확인 창이 뜸) -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 </manifest>

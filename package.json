@@ -1,6 +1,6 @@
 {
   "name": "clean-office",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "광고 없는 문서 뷰어·편집기 (PDF·워드·엑셀·파워포인트·한글)",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "android": "vite build && npx cap sync android",
     "hwp-studio": "node tools/build-hwp-studio.mjs",
     "test": "node --test tests/",
-    "test:browser": "node tests/browser/open-race.mjs"
+    "test:browser": "node tests/browser/open-race.mjs",
+    "test:browser:update": "node tests/browser/updater-ui.mjs"
   },
   "license": "MIT",
   "dependencies": {

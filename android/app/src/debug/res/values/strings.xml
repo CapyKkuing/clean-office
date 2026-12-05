@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- 디버그(시험) 앱 이름: 정식 앱과 구분 -->
+<resources>
+    <string name="app_name">클린오피스 시험</string>
+    <string name="title_activity_main">클린오피스 시험</string>
+</resources>

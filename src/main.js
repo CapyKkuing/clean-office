@@ -12,6 +12,7 @@ import { getLink, getPcFile, savePc, renderPcBrowser, renderPcPanel } from './pc
 import { imageSourceFor, saveAsImages } from './image-export.js';
 import { createBackExit } from './image-plan.js';
 import { createIntentGate } from './open-order.js';
+import { initUpdater } from './updater.js';
 
 const $ = (id) => document.getElementById(id);
 const home = $('home');
@@ -650,3 +651,6 @@ if (!isNative && 'serviceWorker' in navigator && import.meta.env.PROD) {
 }
 
 showHome();
+
+// 앱 안 업데이트 (안드로이드만). 기다리지 않음: 첫 확인은 몇 초 뒤에 따로 돌고, 실패해도 조용히 넘어감
+if (isNative) initUpdater({ isDirty, version: __APP_VERSION__ });

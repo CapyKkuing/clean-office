@@ -7,8 +7,8 @@ android {
         applicationId "io.github.capykkuing.cleanoffice"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 11
-        versionName "0.3.5"
+        versionCode 12
+        versionName "0.3.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -17,9 +17,25 @@ android {
         }
     }
     buildTypes {
+        // 디버그(시험) 앱은 꾸러미 이름이 달라 휴대폰의 정식 앱 옆에 따로 깔림 (정식 앱을 지우지 않아도 됨)
+        debug {
+            applicationIdSuffix ".debug"
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+// 앱 안 업데이트 시험용: 디버그 빌드만 -PtestVersionCode=13 -PtestVersionName=0.3.7 로 번호를 올려 '새 버전' APK 를 만듦
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        def code = project.findProperty("testVersionCode")
+        def name = project.findProperty("testVersionName")
+        variant.outputs.each { out ->
+            if (code) out.versionCode.set(code.toString().toInteger())
+            if (name) out.versionName.set(name.toString())
         }
     }
 }
